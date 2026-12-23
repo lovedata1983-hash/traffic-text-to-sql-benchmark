@@ -1,0 +1,476 @@
+# One entry per question. gold: the right query (DuckDB). wrong: a query that runs and returns a wrong answer, with the reason.
+# ordered: true means the order of the rows counts. A question without gold cannot be answered from these tables.
+# Speeds in an answer are in mph and distances in miles (1 mile is 1.609344 km). Times in a question are local time.
+
+- id: Q01
+  level: easy
+  skills: [count]
+  question: How many road segments are there per region?
+  gold: |
+    SELECT region, count(*) AS segments FROM segments GROUP BY region
+  wrong: |
+    SELECT region, count(*) AS segments FROM aadt_segments GROUP BY region
+  why_wrong: The volume table has one row per year and leaves out segments without an estimate.
+
+- id: Q02
+  level: easy
+  skills: [units, aggregation]
+  question: How many directional miles of road does each region have?
+  gold: |
+    SELECT region, sum(length_m) / 1609.344 AS miles FROM segments GROUP BY region
+  wrong: |
+    SELECT region, sum(length_m) / 1000 AS miles FROM segments GROUP BY region
+  why_wrong: That is kilometers.
+
+- id: Q03
+  level: easy
+  skills: [speed limit]
+  question: For what share of the road segments in synthetic_west, between 0 and 1, can the speed limit be used?
+  gold: |
+    SELECT avg(CASE WHEN has_verified_speed AND speed_limit_kph > 0 THEN 1.0 ELSE 0 END) AS share
+    FROM segments WHERE region = 'synthetic_west'
+  wrong: |
+    SELECT avg(CASE WHEN speed_limit_kph IS NOT NULL THEN 1.0 ELSE 0 END) AS share
+    FROM segments WHERE region = 'synthetic_west'
+  why_wrong: A limit should only be used when has_verified_speed is true.
+
+- id: Q04
+  level: easy
+  skills: [speed limit, units]
+  question: How many segments in both regions together have a verified speed limit of 60 mph or more?
+  gold: |
+    SELECT count(*) AS segments FROM segments WHERE has_verified_speed AND speed_limit_kph >= 60 * 1.609344
+  wrong: |
+    SELECT count(*) AS segments FROM segments WHERE has_verified_speed AND speed_limit_kph >= 60
+  why_wrong: The limit is stored in km/h.
+
+- id: Q05
+  level: easy
+  skills: [vintage, ranking]
+  ordered: true
+  question: Which five segments in synthetic_west had the highest AADT in 2025? Give the segment id and the AADT, highest first.
+  gold: |
+    SELECT segment_id, aadt FROM aadt_segments
+    WHERE region = 'synthetic_west' AND vintage_year = 2025 ORDER BY aadt DESC, segment_id LIMIT 5
+  wrong: |
+    SELECT segment_id, aadt FROM aadt_segments WHERE region = 'synthetic_west' ORDER BY aadt DESC, segment_id LIMIT 5
+  why_wrong: Without a year the same segment appears twice.
+
+- id: Q06
+  level: easy
+  skills: [exposure, vintage, units]
+  question: How many vehicle-miles were driven on an average day in 2025, per region, on the segments with an estimate?
+  gold: |
+    SELECT region, sum(aadt * length_m) / 1609.344 AS vehicle_miles FROM aadt_segments WHERE vintage_year = 2025 GROUP BY region
+  wrong: |
+    SELECT region, sum(aadt * length_m) / 1609.344 AS vehicle_miles FROM aadt_segments GROUP BY region
+  why_wrong: The table holds two years, so every road counts twice.
+
+- id: Q07
+  level: easy
+  skills: [coverage]
+  question: What percentage of the road network of each region, by length, had a volume estimate in 2025?
+  gold: |
+    SELECT region, 100 * sum(covered_length_m) / sum(total_length_m) AS pct FROM coverage WHERE vintage_year = 2025 GROUP BY region
+  wrong: |
+    SELECT region, avg(coverage_pct) AS pct FROM coverage WHERE vintage_year = 2025 GROUP BY region
+  why_wrong: An average of percentages gives a short road class the weight of a long one.
+
+- id: Q08
+  level: easy
+  skills: [null percentiles]
+  question: What percentage of the hourly rows rests on a single observation?
+  gold: |
+    SELECT 100 * avg(CASE WHEN speed_percentiles_kph IS NULL THEN 1.0 ELSE 0 END) AS pct FROM hourly_stats
+  wrong: |
+    SELECT 100 * avg(CASE WHEN avg_speed_kph IS NULL THEN 1.0 ELSE 0 END) AS pct FROM hourly_stats
+  why_wrong: The mean is always filled. Null percentiles are the sign of a single observation.
+
+- id: Q09
+  level: medium
+  skills: [time zone, harmonic mean, joins]
+  question: >-
+    How fast did traffic move on Alder Freeway in synthetic_west between 8 and 9 am on Tuesday, September 9, 2025, per direction (bearing_deg)?
+    Use the space mean speed in mph, which is total length divided by total travel time, with travel time from the harmonic mean speed.
+  gold: |
+    SELECT s.bearing_deg, sum(s.length_m) / sum(s.length_m / h.harmonic_speed_kph) / 1.609344 AS mph
+    FROM hourly_stats h JOIN segments s USING (dseg_id)
+    WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway'
+      AND (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone = TIMESTAMP '2025-09-09 08:00'
+    GROUP BY s.bearing_deg
+  wrong: |
+    SELECT s.bearing_deg, sum(s.length_m) / sum(s.length_m / h.harmonic_speed_kph) / 1.609344 AS mph
+    FROM hourly_stats h JOIN segments s USING (dseg_id)
+    WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway'
+      AND h.observation_date = DATE '2025-09-09' AND h.hour_utc = 8
+    GROUP BY s.bearing_deg
+  why_wrong: hour_utc 8 is 1 am in Los Angeles.
+
+- id: Q10
+  level: medium
+  skills: [time zone, harmonic mean, weekday]
+  question: >-
+    On Alder Freeway in synthetic_west, both directions together, which hour of the day was slowest from Monday, September 8 to Friday, September 12, 2025?
+    Give the local hour (0 to 23) and the space mean speed in mph over all segments and days in that hour.
+  gold: |
+    WITH x AS (
+      SELECT s.length_m, h.harmonic_speed_kph, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway')
+    SELECT hour(lt) AS local_hour, sum(length_m) / sum(length_m / harmonic_speed_kph) / 1.609344 AS mph
+    FROM x WHERE CAST(lt AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-12' GROUP BY 1 ORDER BY 2 LIMIT 1
+  wrong: |
+    SELECT hour_utc AS local_hour, sum(length_m) / sum(length_m / harmonic_speed_kph) / 1.609344 AS mph
+    FROM hourly_stats h JOIN segments s USING (dseg_id)
+    WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway' AND observation_date BETWEEN DATE '2025-09-08' AND DATE '2025-09-12'
+    GROUP BY 1 ORDER BY 2 LIMIT 1
+  why_wrong: The hour is in UTC.
+
+- id: Q11
+  level: medium
+  skills: [time zone, speed limit, jam]
+  question: >-
+    In the week from Monday, September 8 to Sunday, September 14, 2025, how many segment-hours in synthetic_central were jammed?
+    An hour is jammed when the harmonic mean speed is under 60% of the verified speed limit. Leave out segments without a verified limit.
+  gold: |
+    SELECT count(*) AS jammed_hours
+    FROM hourly_stats h JOIN segments s USING (dseg_id)
+    WHERE s.region = 'synthetic_central' AND s.has_verified_speed AND h.harmonic_speed_kph < 0.6 * s.speed_limit_kph
+      AND CAST((h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-14'
+  wrong: |
+    SELECT count(*) AS jammed_hours
+    FROM hourly_stats h JOIN segments s USING (dseg_id)
+    WHERE s.region = 'synthetic_central' AND h.harmonic_speed_kph < 0.6 * s.speed_limit_kph
+      AND CAST((h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-14'
+  why_wrong: It also counts segments whose limit is not verified.
+
+- id: Q12
+  level: medium
+  skills: [percentiles, speed limit, units]
+  question: >-
+    Over all dates in the table, in what percentage of the segment-hours was the 85th percentile speed at least 5 mph over the speed limit?
+    Use only hours with percentiles and segments with a verified limit. Give one number per region.
+  gold: |
+    SELECT s.region, 100 * avg(CASE WHEN h.speed_percentiles_kph[17] >= s.speed_limit_kph + 5 * 1.609344 THEN 1.0 ELSE 0 END) AS pct
+    FROM hourly_stats h JOIN segments s USING (dseg_id)
+    WHERE s.has_verified_speed AND h.speed_percentiles_kph IS NOT NULL GROUP BY s.region
+  wrong: |
+    SELECT s.region, 100 * avg(CASE WHEN h.speed_percentiles_kph[17] >= s.speed_limit_kph + 5 * 1.609344 THEN 1.0 ELSE 0 END) AS pct
+    FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.has_verified_speed GROUP BY s.region
+  why_wrong: Hours without percentiles count as hours under the limit.
+
+- id: Q13
+  level: medium
+  skills: [missing hours, time zone]
+  question: >-
+    For Wednesday, September 10, 2025 in synthetic_west, what percentage of all possible segment-hours (every segment, 24 hours) has a row with speeds?
+    Give one number per road class (frc).
+  gold: |
+    WITH seen AS (
+      SELECT s.frc, count(*) AS n FROM hourly_stats h JOIN segments s USING (dseg_id)
+      WHERE s.region = 'synthetic_west'
+        AND CAST((h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS DATE) = DATE '2025-09-10' GROUP BY 1),
+    possible AS (SELECT frc, 24 * count(*) AS n FROM segments WHERE region = 'synthetic_west' GROUP BY 1)
+    SELECT p.frc, 100.0 * coalesce(x.n, 0) / p.n AS pct FROM possible p LEFT JOIN seen x USING (frc)
+  wrong: |
+    WITH x AS (
+      SELECT s.frc, s.dseg_id, h.hour_utc FROM hourly_stats h JOIN segments s USING (dseg_id)
+      WHERE s.region = 'synthetic_west' AND h.observation_date = DATE '2025-09-10')
+    SELECT frc, 100.0 * count(*) / (count(DISTINCT dseg_id) * count(DISTINCT hour_utc)) AS pct FROM x GROUP BY frc
+  why_wrong: It uses the UTC date and can't see segments that have no row at all.
+
+- id: Q14
+  level: medium
+  skills: [hour of week array]
+  question: >-
+    Take the segment in synthetic_west with the highest AADT in 2025. How many vehicles use it on a typical Friday between 5 and 6 pm?
+  gold: |
+    SELECT aadt_by_day_hour[4 * 24 + 17 + 1] AS vehicles FROM aadt_segments
+    WHERE region = 'synthetic_west' AND vintage_year = 2025 ORDER BY aadt DESC LIMIT 1
+  wrong: |
+    SELECT aadt_by_day_hour[5 * 24 + 17 + 1] AS vehicles FROM aadt_segments
+    WHERE region = 'synthetic_west' AND vintage_year = 2025 ORDER BY aadt DESC LIMIT 1
+  why_wrong: The array starts on Monday, so day 5 is Saturday.
+
+- id: Q15
+  level: medium
+  skills: [hour of week array, exposure]
+  question: >-
+    What percentage of the weekly vehicle-miles in 2025 is driven at night, between 10 pm and 5 am? Give one number per road class (frc), both regions together.
+  gold: |
+    WITH x AS (
+      SELECT frc, length_m, unnest(aadt_by_day_hour) AS v, unnest(range(168)) AS slot FROM aadt_segments WHERE vintage_year = 2025)
+    SELECT frc, 100.0 * sum(v * length_m) FILTER (WHERE slot % 24 >= 22 OR slot % 24 < 5) / sum(v * length_m) AS pct FROM x GROUP BY frc
+  wrong: |
+    WITH x AS (
+      SELECT frc, length_m, unnest(aadt_by_day_hour) AS v, unnest(range(1, 169)) AS slot FROM aadt_segments WHERE vintage_year = 2025)
+    SELECT frc, 100.0 * sum(v * length_m) FILTER (WHERE slot % 24 >= 22 OR slot % 24 < 5) / sum(v * length_m) AS pct FROM x GROUP BY frc
+  why_wrong: The slots are counted from 1, so every hour shifts by one.
+
+- id: Q16
+  level: medium
+  skills: [day of week array, exposure]
+  question: Which day of the week has the most vehicle-miles in synthetic_central in 2025? Give the English day name and the vehicle-miles on that day.
+  gold: |
+    WITH x AS (
+      SELECT length_m, unnest(aadt_by_day) AS v, unnest(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']) AS day
+      FROM aadt_segments WHERE region = 'synthetic_central' AND vintage_year = 2025)
+    SELECT day, sum(v * length_m) / 1609.344 AS vehicle_miles FROM x GROUP BY day ORDER BY 2 DESC LIMIT 1
+  wrong: |
+    WITH x AS (
+      SELECT length_m, unnest(aadt_by_day) AS v, unnest(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']) AS day
+      FROM aadt_segments WHERE region = 'synthetic_central' AND vintage_year = 2025)
+    SELECT day, sum(v * length_m) / 1609.344 AS vehicle_miles FROM x GROUP BY day ORDER BY 2 DESC LIMIT 1
+  why_wrong: The array starts on Monday, not on Sunday.
+
+- id: Q17
+  level: medium
+  skills: [vintage, coverage]
+  question: >-
+    By what percentage did vehicle-miles grow from 2024 to 2025 in each region, on the segments that have an estimate in both years?
+  gold: |
+    SELECT b.region, 100.0 * (sum(b.aadt * b.length_m) / sum(a.aadt * a.length_m) - 1) AS pct
+    FROM aadt_segments a JOIN aadt_segments b USING (region, segment_id)
+    WHERE a.vintage_year = 2024 AND b.vintage_year = 2025 GROUP BY b.region
+  wrong: |
+    SELECT region, 100.0 * (sum(aadt * length_m) FILTER (WHERE vintage_year = 2025) / sum(aadt * length_m) FILTER (WHERE vintage_year = 2024) - 1) AS pct
+    FROM aadt_segments GROUP BY region
+  why_wrong: More segments have an estimate in 2025, and that looks like growth.
+
+- id: Q18
+  level: medium
+  skills: [join key, missing volumes]
+  question: How many segments in the segments table have no 2025 volume estimate? Give one number per road class (frc) that has such segments, both regions together.
+  gold: |
+    SELECT s.frc, count(*) AS segments FROM segments s
+    WHERE NOT EXISTS (SELECT 1 FROM aadt_segments v WHERE v.segment_id = s.dseg_id AND v.vintage_year = 2025) GROUP BY s.frc
+  wrong: |
+    SELECT s.frc, count(*) AS segments FROM segments s
+    WHERE NOT EXISTS (SELECT 1 FROM aadt_segments v WHERE v.segment_id = s.segment_id AND v.vintage_year = 2025) GROUP BY s.frc
+  why_wrong: The segment_id in the segments table is an older id. The volumes match dseg_id.
+
+- id: Q19
+  level: medium
+  skills: [join key, time zone, weighting]
+  question: >-
+    What was the average speed on Wednesday, September 10, 2025 between 5 and 6 pm in synthetic_west, weighted by the vehicles in that hour of a typical week in 2025?
+    Use the median speed of each segment, in mph. Give one number per road class (frc).
+  gold: |
+    SELECT s.frc, sum(v.aadt_by_day_hour[2 * 24 + 17 + 1] * h.median_speed_kph) / sum(v.aadt_by_day_hour[2 * 24 + 17 + 1]) / 1.609344 AS mph
+    FROM hourly_stats h JOIN segments s USING (dseg_id) JOIN aadt_segments v ON v.segment_id = s.dseg_id AND v.vintage_year = 2025
+    WHERE s.region = 'synthetic_west'
+      AND (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone = TIMESTAMP '2025-09-10 17:00'
+    GROUP BY s.frc
+  wrong: |
+    SELECT s.frc, sum(v.aadt_by_day_hour[2 * 24 + 17 + 1] * h.median_speed_kph) / sum(v.aadt_by_day_hour[2 * 24 + 17 + 1]) / 1.609344 AS mph
+    FROM hourly_stats h JOIN segments s USING (dseg_id) JOIN aadt_segments v ON v.segment_id = s.segment_id AND v.vintage_year = 2025
+    WHERE s.region = 'synthetic_west'
+      AND (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone = TIMESTAMP '2025-09-10 17:00'
+    GROUP BY s.frc
+  why_wrong: The join on segment_id gives each segment the volume of another one.
+
+- id: Q20
+  level: medium
+  skills: [null names, aggregation]
+  question: How many segments have no street name, and how many directional miles do they cover?
+  gold: |
+    SELECT count(*) AS segments, sum(length_m) / 1609.344 AS miles FROM segments WHERE street_name IS NULL
+  wrong: |
+    SELECT count(street_name) AS segments, sum(length_m) / 1609.344 AS miles FROM segments WHERE street_name IS NULL
+  why_wrong: count(street_name) skips the empty names and returns 0.
+
+- id: Q21
+  level: medium
+  skills: [time zone, harmonic mean]
+  question: >-
+    How many minutes did it take to drive the whole of Birch Freeway in synthetic_central with bearing_deg 90 on Thursday, September 11, 2025, at 3 am and at 8 am?
+    Add up the travel time of each segment from its harmonic mean speed. Give the local hour and the minutes.
+  gold: |
+    WITH x AS (
+      SELECT s.length_m, h.harmonic_speed_kph, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.region = 'synthetic_central' AND s.street_name = 'Birch Freeway' AND s.bearing_deg = 90)
+    SELECT hour(lt) AS local_hour, sum(length_m / 1000 / harmonic_speed_kph * 60) AS minutes
+    FROM x WHERE CAST(lt AS DATE) = DATE '2025-09-11' AND hour(lt) IN (3, 8) GROUP BY 1
+  wrong: |
+    WITH x AS (
+      SELECT s.length_m, h.harmonic_speed_kph, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles' AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.region = 'synthetic_central' AND s.street_name = 'Birch Freeway' AND s.bearing_deg = 90)
+    SELECT hour(lt) AS local_hour, sum(length_m / 1000 / harmonic_speed_kph * 60) AS minutes
+    FROM x WHERE CAST(lt AS DATE) = DATE '2025-09-11' AND hour(lt) IN (3, 8) GROUP BY 1
+  why_wrong: This region is in Central time. The time zone is a column of the segments table.
+
+- id: Q22
+  level: hard
+  skills: [delay, join key, time zone, hour of week array]
+  question: >-
+    How many vehicle-hours of delay did Alder Freeway in synthetic_west have per day, on average over Monday, September 8 to Friday, September 12, 2025?
+    For each segment and hour, delay per vehicle is the travel time at the harmonic mean speed minus the travel time at the verified speed limit, and zero when traffic was faster than the limit.
+    Multiply by the vehicles in that hour of a typical week in 2025. Leave out segments without a verified limit.
+  gold: |
+    WITH x AS (
+      SELECT s.length_m / 1000 AS km, s.speed_limit_kph, h.harmonic_speed_kph, v.aadt_by_day_hour,
+             (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) JOIN aadt_segments v ON v.segment_id = s.dseg_id AND v.vintage_year = 2025
+      WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway' AND s.has_verified_speed)
+    SELECT sum(aadt_by_day_hour[(isodow(lt) - 1) * 24 + hour(lt) + 1] * greatest(0, km / harmonic_speed_kph - km / speed_limit_kph)) / 5 AS vehicle_hours_per_day
+    FROM x WHERE CAST(lt AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-12'
+  wrong: |
+    WITH x AS (
+      SELECT s.length_m / 1000 AS km, s.speed_limit_kph, h.harmonic_speed_kph, v.aadt_by_day_hour,
+             (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) JOIN aadt_segments v ON v.segment_id = s.dseg_id AND v.vintage_year = 2025
+      WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway' AND s.has_verified_speed)
+    SELECT sum(aadt_by_day_hour[(isodow(lt) - 1) * 24 + hour(lt) + 1] * (km / harmonic_speed_kph - km / speed_limit_kph)) / 5 AS vehicle_hours_per_day
+    FROM x WHERE CAST(lt AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-12'
+  why_wrong: Hours faster than the limit count as negative delay and hide part of the jam.
+
+- id: Q23
+  level: hard
+  skills: [percentiles, exposure, join key, time zone]
+  question: >-
+    In the week from Monday, September 8 to Sunday, September 14, 2025, what percentage of vehicle-miles was driven over the verified speed limit, per region?
+    In each segment and hour the share over the limit is the number of the 19 percentiles above the limit times 0.05. Weight it with the vehicles in that hour of a typical week in 2025 times the length.
+    Use only hours with percentiles and segments with a verified limit.
+  gold: |
+    WITH x AS (
+      SELECT s.region, s.length_m, v.aadt_by_day_hour, len(list_filter(h.speed_percentiles_kph, lambda p: p > s.speed_limit_kph)) * 0.05 AS over_limit,
+             (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) JOIN aadt_segments v ON v.segment_id = s.dseg_id AND v.vintage_year = 2025
+      WHERE s.has_verified_speed AND h.speed_percentiles_kph IS NOT NULL),
+    y AS (SELECT region, over_limit, length_m * aadt_by_day_hour[(isodow(lt) - 1) * 24 + hour(lt) + 1] AS weight FROM x WHERE CAST(lt AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-14')
+    SELECT region, 100 * sum(over_limit * weight) / sum(weight) AS pct FROM y GROUP BY region
+  wrong: |
+    SELECT s.region, 100 * avg(len(list_filter(h.speed_percentiles_kph, lambda p: p > s.speed_limit_kph)) * 0.05) AS pct
+    FROM hourly_stats h JOIN segments s USING (dseg_id)
+    WHERE s.has_verified_speed AND h.speed_percentiles_kph IS NOT NULL
+      AND CAST((h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-14'
+    GROUP BY s.region
+  why_wrong: An average over rows gives an empty street at night the same weight as a freeway in the rush.
+
+- id: Q24
+  level: hard
+  ordered: true
+  skills: [H3, join grain, time zone, ranking]
+  question: >-
+    Which three H3 cells (h3_r9) in synthetic_west have the most vehicle-miles per average day in 2025? Give the cell, its vehicle-miles and
+    the length-weighted average of the median speed in mph on Wednesday, September 10, 2025 from 8 to 9 am. Most vehicle-miles first.
+  gold: |
+    WITH volume AS (
+      SELECT h3_r9, sum(aadt * length_m) / 1609.344 AS vehicle_miles FROM aadt_segments WHERE region = 'synthetic_west' AND vintage_year = 2025 GROUP BY 1),
+    speed AS (
+      SELECT s.h3_r9, sum(h.median_speed_kph * s.length_m) / sum(s.length_m) / 1.609344 AS mph
+      FROM hourly_stats h JOIN segments s USING (dseg_id)
+      WHERE s.region = 'synthetic_west'
+        AND (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone = TIMESTAMP '2025-09-10 08:00' GROUP BY 1)
+    SELECT v.h3_r9, v.vehicle_miles, x.mph FROM volume v LEFT JOIN speed x USING (h3_r9) ORDER BY v.vehicle_miles DESC LIMIT 3
+  wrong: |
+    SELECT v.h3_r9, sum(v.aadt * v.length_m) / 1609.344 AS vehicle_miles, sum(h.median_speed_kph * s.length_m) / sum(s.length_m) / 1.609344 AS mph
+    FROM aadt_segments v JOIN segments s ON s.h3_r9 = v.h3_r9 JOIN hourly_stats h USING (dseg_id)
+    WHERE s.region = 'synthetic_west' AND v.vintage_year = 2025
+      AND (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone = TIMESTAMP '2025-09-10 08:00'
+    GROUP BY 1 ORDER BY 2 DESC LIMIT 3
+  why_wrong: The join on the cell repeats each volume for every segment in the cell. Total each table per cell first.
+
+- id: Q25
+  level: hard
+  skills: [time zone, holiday, harmonic mean]
+  question: >-
+    On which working day between Monday, September 1 and Friday, September 19, 2025 was Alder Freeway in synthetic_west (both directions) fastest from 5 to 6 pm?
+    Labor Day is not a working day. Give the date and the space mean speed in mph.
+  gold: |
+    WITH x AS (
+      SELECT s.length_m, h.harmonic_speed_kph, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway')
+    SELECT CAST(lt AS DATE) AS day, sum(length_m) / sum(length_m / harmonic_speed_kph) / 1.609344 AS mph
+    FROM x WHERE CAST(lt AS DATE) BETWEEN DATE '2025-09-02' AND DATE '2025-09-19' AND isodow(lt) <= 5 AND hour(lt) = 17 GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+  wrong: |
+    WITH x AS (
+      SELECT s.length_m, h.harmonic_speed_kph, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.region = 'synthetic_west' AND s.street_name = 'Alder Freeway')
+    SELECT CAST(lt AS DATE) AS day, sum(length_m) / sum(length_m / harmonic_speed_kph) / 1.609344 AS mph
+    FROM x WHERE CAST(lt AS DATE) BETWEEN DATE '2025-09-01' AND DATE '2025-09-19' AND isodow(lt) <= 5 AND hour(lt) = 17 GROUP BY 1 ORDER BY 2 DESC LIMIT 1
+  why_wrong: September 1 is Labor Day.
+
+- id: Q26
+  level: hard
+  skills: [missing hours, exposure, time zone, hour of week array]
+  question: >-
+    What percentage of the vehicle-miles of a typical week in 2025 falls in a segment and hour without any speed row in the week from Monday, September 8 to Sunday, September 14, 2025?
+    Match each hour of the typical week to the same hour of that week. Give one number per road class (frc), both regions together.
+  gold: |
+    WITH volume AS (
+      SELECT segment_id, frc, length_m, unnest(aadt_by_day_hour) AS vehicles, unnest(range(168)) AS slot FROM aadt_segments WHERE vintage_year = 2025),
+    seen AS (
+      SELECT dseg_id, (isodow(lt) - 1) * 24 + hour(lt) AS slot FROM (
+        SELECT h.dseg_id, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt FROM hourly_stats h JOIN segments s USING (dseg_id))
+      WHERE CAST(lt AS DATE) BETWEEN DATE '2025-09-08' AND DATE '2025-09-14')
+    SELECT v.frc, 100 * sum(CASE WHEN x.dseg_id IS NULL THEN v.vehicles * v.length_m ELSE 0 END) / sum(v.vehicles * v.length_m) AS pct
+    FROM volume v LEFT JOIN seen x ON x.dseg_id = v.segment_id AND x.slot = v.slot GROUP BY v.frc
+  wrong: |
+    WITH volume AS (
+      SELECT segment_id, frc, length_m, unnest(aadt_by_day_hour) AS vehicles, unnest(range(168)) AS slot FROM aadt_segments WHERE vintage_year = 2025),
+    seen AS (SELECT dseg_id, (isodow(observation_date) - 1) * 24 + hour_utc AS slot FROM hourly_stats WHERE observation_date BETWEEN DATE '2025-09-08' AND DATE '2025-09-14')
+    SELECT v.frc, 100 * sum(CASE WHEN x.dseg_id IS NULL THEN v.vehicles * v.length_m ELSE 0 END) / sum(v.vehicles * v.length_m) AS pct
+    FROM volume v LEFT JOIN seen x ON x.dseg_id = v.segment_id AND x.slot = v.slot GROUP BY v.frc
+  why_wrong: The speed rows are in UTC and the typical week is in local time, so quiet hours line up with busy ones.
+
+- id: Q27
+  level: hard
+  skills: [time zone, harmonic mean, percentiles]
+  question: >-
+    For each direction (bearing_deg) of Cedar Parkway in synthetic_central, how much longer did the trip over the whole road take in the hour from 5 pm than in the hour from noon on Tuesday, September 16, 2025?
+    Give the ratio of the two travel times, each the sum over the segments from the harmonic mean speed.
+  gold: |
+    WITH x AS (
+      SELECT s.bearing_deg, s.length_m, h.harmonic_speed_kph, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.region = 'synthetic_central' AND s.street_name = 'Cedar Parkway')
+    SELECT bearing_deg, sum(length_m / harmonic_speed_kph) FILTER (WHERE lt = TIMESTAMP '2025-09-16 17:00') / sum(length_m / harmonic_speed_kph) FILTER (WHERE lt = TIMESTAMP '2025-09-16 12:00') AS ratio
+    FROM x GROUP BY bearing_deg
+  wrong: |
+    WITH x AS (
+      SELECT s.bearing_deg, h.avg_speed_kph, (h.observation_date + h.hour_utc * INTERVAL 1 HOUR) AT TIME ZONE 'UTC' AT TIME ZONE s.time_zone AS lt
+      FROM hourly_stats h JOIN segments s USING (dseg_id) WHERE s.region = 'synthetic_central' AND s.street_name = 'Cedar Parkway')
+    SELECT bearing_deg, avg(avg_speed_kph) FILTER (WHERE lt = TIMESTAMP '2025-09-16 12:00') / avg(avg_speed_kph) FILTER (WHERE lt = TIMESTAMP '2025-09-16 17:00') AS ratio
+    FROM x GROUP BY bearing_deg
+  why_wrong: A ratio of average speeds is not a ratio of travel times.
+
+- id: Q28
+  level: hard
+  skills: [weekday, hour of week array, ranking]
+  ordered: true
+  question: >-
+    In which three hours of a typical week in 2025 does synthetic_west have the most vehicle-miles? Give the English day name, the hour (0 to 23) and the vehicle-miles, most first.
+  gold: |
+    WITH x AS (
+      SELECT length_m, unnest(aadt_by_day_hour) AS v, unnest(range(168)) AS slot FROM aadt_segments WHERE region = 'synthetic_west' AND vintage_year = 2025)
+    SELECT ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][slot // 24 + 1] AS day, slot % 24 AS hour, sum(v * length_m) / 1609.344 AS vehicle_miles
+    FROM x GROUP BY slot ORDER BY 3 DESC LIMIT 3
+  wrong: |
+    WITH x AS (
+      SELECT length_m, unnest(aadt_by_day_hour) AS v, unnest(range(168)) AS slot FROM aadt_segments WHERE region = 'synthetic_west')
+    SELECT ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][slot // 24 + 1] AS day, slot % 24 AS hour, sum(v * length_m) / 1609.344 AS vehicle_miles
+    FROM x GROUP BY slot ORDER BY 3 DESC LIMIT 3
+  why_wrong: Both years are added together.
+
+- id: Q29
+  level: no answer
+  skills: [unanswerable]
+  question: How many vehicles were counted on Alder Freeway in synthetic_west on Wednesday, September 10, 2025?
+  why_no_answer: The volumes are estimates for a typical week of a year. There is no count for a date.
+
+- id: Q30
+  level: no answer
+  skills: [unanswerable]
+  question: How many crashes happened on Birch Freeway in synthetic_central in September 2025?
+  why_no_answer: The tables hold speeds and volumes, not crashes.
+
+- id: Q31
+  level: no answer
+  skills: [unanswerable]
+  question: On how many observations does the average speed of each row in hourly_stats rest?
+  why_no_answer: Only one thing is known. Null percentiles mean a single observation. The number of observations is not a column.
+
+- id: Q32
+  level: no answer
+  skills: [unanswerable]
+  question: What was the average speed of trucks on Alder Freeway in synthetic_west on September 9, 2025?
+  why_no_answer: The speeds are not split by vehicle type.

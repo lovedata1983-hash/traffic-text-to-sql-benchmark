@@ -1,0 +1,8 @@
+-r requirements.txt
+h3>=4.1
+numpy>=2
+pandas>=2.2
+pyarrow>=17
+pytest>=8
+ruff
+tzdata

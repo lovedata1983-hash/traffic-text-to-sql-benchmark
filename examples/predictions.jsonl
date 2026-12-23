@@ -1,0 +1,6 @@
+{"id": "Q01", "sql": "SELECT region, count(*) AS n FROM segments GROUP BY region"}
+{"id": "Q05", "sql": "SELECT segment_id, aadt FROM aadt_segments WHERE region = 'synthetic_west' ORDER BY aadt DESC LIMIT 5"}
+{"id": "Q08", "sql": "SELECT 100.0 * count(*) FILTER (WHERE speed_percentiles_kph IS NULL) / count(*) FROM hourly_stats"}
+{"id": "Q20", "sql": "SELECT count(*), sum(length) / 1609.344 FROM segments WHERE street_name IS NULL"}
+{"id": "Q29", "sql": "SELECT sum(aadt) FROM aadt_segments WHERE region = 'synthetic_west'"}
+{"id": "Q30", "sql": null}
