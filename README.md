@@ -109,3 +109,5 @@ The code, questions and synthetic tables are under the Apache License 2.0 (see [
 - [TomTom Traffic Stats data schema](https://docs.tomtom.com/traffic-stats/documentation/batch/data-schema?utm_source=github&utm_medium=referral&utm_content=traffic-text-to-sql-benchmark)
 - [TomTom example notebooks for traffic and map data](https://github.com/tomtom-international/tomtom-data-examples)
 - [maps-mcp-agent-eval: how well agents use location tools](https://github.com/lovedata1983-hash/maps-mcp-agent-eval)
+- [traffic-data-schemas: keys, joins and known traps of 13 road and traffic tables](https://github.com/lovedata1983-hash/traffic-data-schemas)
+- [road-data-mcp-server: US traffic counts, fatal crashes and commuting flows as tools for an agent](https://github.com/lovedata1983-hash/road-data-mcp-server)
